@@ -336,4 +336,867 @@ function startSessionTimer(){
     const left = Math.max(0, EXPIRES_AT - Date.now());
     const h=Math.floor(left/3600000), m=Math.floor((left%3600000)/60000);
     const text = `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;
-    if(typeof sessionTimer!
+    if(typeof sessionTimer!=='undefined' && sessionTimer) sessionTimer.textContent=text;
+    if(left<=0){ clearInterval(SESSION_TIMER); toast('Session หมดอายุ กรุณาเข้าสู่ระบบใหม่'); showLoginView(); }
+  };
+  tick(); SESSION_TIMER=setInterval(tick, 30000);
+}
+
+async function reloadItems(){
+  const seq = nextSeq('items');
+  const hasCache = APP.cache.itemsLoaded && APP.items?.length;
+  if(!hasCache) setTableLoading('itemsBody');
+  try{
+    const list = await server('listItems', TOKEN);
+    if(!isLatest('items', seq)) return;
+    APP.items = Array.isArray(list) ? list : (APP.items || []);
+    APP.cache.itemsLoaded=true;
+    fillSelects();
+    renderItems();
+    checkLowStock();
+  }catch(err){
+    if(!isLatest('items', seq)) return;
+    console.error(err);
+    toast(err.message || 'โหลดรายการวัสดุไม่สำเร็จ');
+    renderItems();
+  }
+}
+
+async function loadCategories(){
+  const seq = nextSeq('categories');
+  try{
+    const list = await server('listCategories', TOKEN);
+    if(!isLatest('categories', seq)) return;
+    APP.categories = Array.isArray(list) ? list : [];
+    APP.cache.categoriesLoaded=true;
+    fillSelects();
+    renderCategories();
+  }catch(err){
+    if(!isLatest('categories', seq)) return;
+    console.error(err);
+    const body=document.getElementById('categoriesBody');
+    if(body) body.innerHTML='<tr><td colspan="99" class="text-center text-danger">โหลดประเภทวัสดุไม่สำเร็จ</td></tr>';
+    toast(err.message || 'โหลดประเภทวัสดุไม่สำเร็จ');
+  }
+}
+
+async function refreshDepartments(){
+  if(APP.user?.role!=='Admin') return;
+  const seq = nextSeq('departments');
+  const hasCache = APP.cache.departmentsLoaded && APP.departments?.length;
+  try{
+    const list = await server('listDepartments', TOKEN);
+    if(!isLatest('departments', seq)) return;
+    APP.departments = Array.isArray(list) ? list : (APP.departments || []);
+    APP.cache.departmentsLoaded=true;
+    fillSelects();
+    renderDepartments();
+  }catch(err){
+    if(!isLatest('departments', seq)) return;
+    console.error(err);
+    if(!hasCache){
+      const body=document.getElementById('departmentsBody');
+      if(body) body.innerHTML='<tr><td colspan="99" class="text-center text-danger">โหลดข้อมูลกลุ่มงานไม่สำเร็จ</td></tr>';
+    }
+    toast(err.message || 'โหลดข้อมูลกลุ่มงานไม่สำเร็จ');
+  }
+}
+
+async function ensureCategoriesLoaded(){
+  APP.categories = Array.isArray(APP.categories) ? APP.categories : [];
+  if(APP.cache?.categoriesLoaded && APP.categories.length > 0) return APP.categories;
+  const seq = nextSeq('categories');
+  const list = await server('listCategories', TOKEN);
+  if(!isLatest('categories', seq)) return APP.categories;
+  APP.categories = Array.isArray(list) ? list : [];
+  APP.cache.categoriesLoaded = true;
+  fillSelects();
+  return APP.categories;
+}
+
+async function ensureItemsLoaded(){
+  APP.items = Array.isArray(APP.items) ? APP.items : [];
+  if(APP.cache?.itemsLoaded && APP.items.length > 0) return APP.items;
+  const seq = nextSeq('items');
+  const list = await server('listItems', TOKEN);
+  if(!isLatest('items', seq)) return APP.items;
+  APP.items = Array.isArray(list) ? list : [];
+  APP.cache.itemsLoaded = true;
+  fillSelects();
+  checkLowStock();
+  return APP.items;
+}
+
+function setStockInLoadingOptions(){
+  const cat=document.getElementById('inCategory');
+  const item=document.getElementById('inItem');
+  if(cat && (!APP.categories || !APP.categories.length)) cat.innerHTML='<option value="">กำลังโหลดประเภทวัสดุ...</option>';
+  if(item && (!APP.items || !APP.items.length)) item.innerHTML='<option value="">กำลังโหลดรายการวัสดุ...</option>';
+}
+
+async function ensureStockInReady(){
+  setStockInLoadingOptions();
+  const tasks=[];
+  if(!(APP.cache?.categoriesLoaded && Array.isArray(APP.categories) && APP.categories.length>0)) tasks.push(ensureCategoriesLoaded());
+  if(!(APP.cache?.itemsLoaded && Array.isArray(APP.items) && APP.items.length>0)) tasks.push(ensureItemsLoaded());
+  if(tasks.length) await Promise.all(tasks);
+  fillSelects();
+  filterStockItems('in');
+  setInItemInfo();
+}
+
+function setStockOutLoadingOptions(){
+  const cat=document.getElementById('outCategory');
+  const item=document.getElementById('outItem');
+  if(cat && (!APP.categories || !APP.categories.length)) cat.innerHTML='<option value="">กำลังโหลดประเภทวัสดุ...</option>';
+  if(item && (!APP.items || !APP.items.length)) item.innerHTML='<option value="">กำลังโหลดรายการวัสดุ...</option>';
+}
+
+async function ensureStockOutReady(){
+  const outReq=document.getElementById('outRequester'); if(outReq) outReq.value=APP.user?.fullname||'';
+  const outDep=document.getElementById('outDepartment'); if(outDep) outDep.value=APP.user?.department||'';
+  setStockOutLoadingOptions();
+  const tasks=[];
+  if(!(APP.cache?.categoriesLoaded && Array.isArray(APP.categories) && APP.categories.length>0)) tasks.push(ensureCategoriesLoaded());
+  if(!(APP.cache?.itemsLoaded && Array.isArray(APP.items) && APP.items.length>0)) tasks.push(ensureItemsLoaded());
+  if(tasks.length) await Promise.all(tasks);
+  fillSelects();
+  filterStockItems('out');
+  setOutItemInfo();
+}
+
+async function refreshCurrentPage(){
+  const btn=document.getElementById('refreshBtn'); setLoading(btn,true);
+  try{
+    const active=document.querySelector('.menu a.active')?.dataset.page || 'dashboard';
+    if(active==='dashboard') await loadDashboard();
+    else if(active==='categories' && APP.user?.role==='Admin') await loadCategories();
+    else if(active==='reports') await loadReport();
+    else if(active==='items') await reloadItems();
+    else if(active==='stockin') await ensureStockInReady();
+    else if(active==='stockout') await ensureStockOutReady();
+    else if(active==='stockinhistory' && APP.user?.role==='Admin'){ await ensureCategoriesLoaded(); fillHistoryCategorySelects(); await loadStockInHistory(); }
+    else if(active==='tracking'){ await ensureCategoriesLoaded(); fillHistoryCategorySelects(); await loadTracking(); }
+    else if(active==='approvals') await loadApprovals();
+    else if(active==='users' && APP.user?.role==='Admin') await refreshUsers();
+    else if(active==='departments' && APP.user?.role==='Admin') await refreshDepartments();
+    else if(active==='settings' && APP.user?.role==='Admin') await loadSettings();
+    await refreshNotifications();
+  }catch(err){ toast(err.message || 'รีเฟรชไม่สำเร็จ'); }
+  finally{ setLoading(btn,false); }
+}
+
+function showLoginView(){ TOKEN=''; EXPIRES_AT=0; localStorage.removeItem('stock_token'); localStorage.removeItem('stock_expires_at'); APP={user:null,categories:[],items:[],departments:[],users:[],reportRows:[],requests:[],approvals:[],stockInHistory:[],settings:{app_name:'ระบบคลังวัสดุอุปกรณ์', organization_name:'สำนักงานสาธารณสุข'},cache:{categoriesLoaded:false,itemsLoaded:false,departmentsLoaded:false,usersLoaded:false,dashboardLoaded:false,reportsLoaded:false,trackingLoaded:false,approvalsLoaded:false,stockInHistoryLoaded:false,settingsLoaded:false}}; if(SESSION_TIMER) clearInterval(SESSION_TIMER); bootView.classList.add('d-none'); appView.classList.add('d-none'); loginView.classList.remove('d-none'); loginPassword.value=''; document.querySelectorAll('main section').forEach(s=>s.classList.add('d-none')); document.getElementById('page-dashboard').classList.remove('d-none'); document.querySelectorAll('.menu a').forEach(a=>a.classList.toggle('active', a.dataset.page==='dashboard')); loadPublicDepartmentsForRegister(); }
+
+async function logoutApp(){
+  showAppLoading('กำลังออกจากระบบ...');
+  try{ if(TOKEN) await server('logout', TOKEN); }catch(e){}
+  finally{ hideAppLoading(); showLoginView(); }
+}
+
+function prefetchDepartmentsInBackground(){
+  if(APP.user?.role==='Admin' && !APP.cache.departmentsLoaded){
+    refreshDepartments().catch(()=>{});
+  }
+}
+
+async function showPage(page){
+  const adminPages = ['categories','users','departments','stockin','stockinhistory','approvals','settings'];
+  if(adminPages.includes(page) && APP.user?.role!=='Admin'){
+    toast('เฉพาะผู้ดูแลระบบ (Admin) เท่านั้น');
+    return;
+  }
+  document.querySelectorAll('main section').forEach(s=>s.classList.add('d-none'));
+  const sec = document.getElementById('page-'+page);
+  if(sec) sec.classList.remove('d-none');
+  document.querySelectorAll('.menu a').forEach(a=>a.classList.toggle('active', a.dataset.page===page));
+  if(window.innerWidth < 992) document.getElementById('sidebar')?.classList.remove('show');
+
+  if(page==='dashboard'){ await loadDashboard(); }
+  else if(page==='categories'){ await loadCategories(); }
+  else if(page==='items'){ await reloadItems(); }
+  else if(page==='stockin'){ await ensureStockInReady(); }
+  else if(page==='stockout'){ await ensureStockOutReady(); }
+  else if(page==='stockinhistory'){ await ensureCategoriesLoaded(); fillHistoryCategorySelects(); await loadStockInHistory(); }
+  else if(page==='tracking'){ markTrackingSeen(); await ensureCategoriesLoaded(); fillHistoryCategorySelects(); await loadTracking(); }
+  else if(page==='approvals'){ await loadApprovals(); }
+  else if(page==='users'){ await refreshUsers(); }
+  else if(page==='departments'){ await refreshDepartments(); }
+  else if(page==='reports'){ await ensureCategoriesLoaded(); fillSelects(); await loadReport(); }
+  else if(page==='settings'){ await loadSettings(); }
+}
+
+function toggleCustomDate(prefix){
+  const typeEl = document.getElementById(prefix+'Type') || document.getElementById(prefix+'Range');
+  const show = typeEl?.value === 'custom';
+  document.querySelectorAll('.custom-'+prefix).forEach(el=>el.classList.toggle('d-none', !show));
+}
+
+function toggleHistoryCustomDate(prefix){
+  const sel = document.getElementById(prefix+'Range');
+  const show = sel?.value === 'custom';
+  document.querySelectorAll('.custom-'+prefix).forEach(el=>el.classList.toggle('d-none', !show));
+}
+
+function fillSelects(){
+  const activeCats = (APP.categories||[]).filter(c=>String(c.status||'active').toLowerCase()==='active');
+  const catOptions = activeCats.map(c=>`<option value="${esc(c.category_id)}">${esc(c.category_name)}</option>`).join('');
+  ['itemCategory','inCategory','outCategory'].forEach(id=>{
+    const el=document.getElementById(id);
+    if(!el) return;
+    const prev=el.value;
+    const first = id==='itemCategory' ? '<option value="">-- ทุกประเภท/เลือกประเภท --</option>' : '<option value="">-- ทุกประเภท --</option>';
+    el.innerHTML = first + catOptions;
+    if(prev) el.value = prev;
+  });
+  ['itemCategoryFilter','dashCategory','reportCategory'].forEach(id=>{
+    const el=document.getElementById(id);
+    if(!el) return;
+    const prev=el.value;
+    const first = id==='itemCategoryFilter' ? '<option value="">-- ทุกประเภท/เลือกประเภท --</option>' : '<option value="">ทุกประเภท</option>';
+    el.innerHTML = first + catOptions;
+    if(prev) el.value = prev;
+  });
+  fillHistoryCategorySelects();
+
+  const deps = (APP.departments||[]).filter(d=>String(d.status||'active').toLowerCase()==='active');
+  const depOptions = deps.map(d=>`<option value="${esc(d.department_name)}">${esc(d.department_name)}</option>`).join('');
+  ['regDepartment','userDepartment','profileGroup'].forEach(id=>{
+    const el=document.getElementById(id);
+    if(!el) return;
+    const prev=el.value;
+    el.innerHTML = '<option value="">-- เลือกกลุ่มงาน --</option>' + depOptions;
+    if(prev) el.value = prev;
+  });
+}
+
+function fillHistoryCategorySelects(){
+  const activeCats = (APP.categories||[]).filter(c=>String(c.status||'active').toLowerCase()==='active');
+  const opts = activeCats.map(c=>`<option value="${esc(c.category_id)}">${esc(c.category_name)}</option>`).join('');
+  ['stockInHistoryCategory','trackingCategory'].forEach(id=>{
+    const el=document.getElementById(id);
+    if(!el) return;
+    const prev=el.value;
+    el.innerHTML = '<option value="">ทุกประเภทวัสดุ</option>' + opts;
+    if(prev) el.value = prev;
+  });
+}
+
+function filterStockItems(mode){
+  const catId = document.getElementById(mode==='in'?'inCategory':'outCategory')?.value || '';
+  const sel = document.getElementById(mode==='in'?'inItem':'outItem');
+  if(!sel) return;
+  const prev = sel.value;
+  const list = (APP.items||[]).filter(it=>{
+    if(String(it.status||'active').toLowerCase()!=='active') return false;
+    if(catId && String(it.category_id)!==String(catId)) return false;
+    if(mode==='out' && Number(it.current_stock||0)<=0) return false;
+    return true;
+  });
+  sel.innerHTML = '<option value="">-- เลือกรายการวัสดุ --</option>' + list.map(it=>`<option value="${esc(it.item_id)}">[${esc(it.item_code)}] ${esc(it.item_name)} (คงเหลือ ${fmtQty(it.current_stock)} ${esc(it.unit||'')})</option>`).join('');
+  if(prev && [...sel.options].some(o=>o.value===prev)) sel.value = prev;
+  if(mode==='in') setInItemInfo(); else setOutItemInfo();
+}
+
+function setInItemInfo(){
+  const id = document.getElementById('inItem')?.value || '';
+  const it = (APP.items||[]).find(x=>String(x.item_id)===String(id));
+  const priceEl = document.getElementById('inPrice');
+  if(it && priceEl && !priceEl.value) priceEl.value = intVal(it.unit_price);
+  calcInTotal();
+}
+function calcInTotal(){
+  const q = intVal(document.getElementById('inQty')?.value);
+  const p = intVal(document.getElementById('inPrice')?.value);
+  const el = document.getElementById('inTotal');
+  if(el) el.value = fmt(q * p);
+}
+
+function setOutItemInfo(){
+  const id = document.getElementById('outItem')?.value || '';
+  const it = (APP.items||[]).find(x=>String(x.item_id)===String(id));
+  const balEl = document.getElementById('outBalance');
+  if(balEl) balEl.value = it ? `${fmtQty(it.current_stock)} ${it.unit||''}` : '';
+  calcOutTotal();
+}
+function calcOutTotal(){
+  const id = document.getElementById('outItem')?.value || '';
+  const it = (APP.items||[]).find(x=>String(x.item_id)===String(id));
+  const q = intVal(document.getElementById('outQty')?.value);
+  const el = document.getElementById('outTotal');
+  if(el) el.value = fmt(q * Number(it?.unit_price||0));
+}
+
+function checkLowStock(){
+  const alertEl = document.getElementById('lowStockAlert');
+  if(!alertEl) return;
+  const items = APP.items || [];
+  const outList = items.filter(i=>String(i.status||'active').toLowerCase()==='active' && Number(i.current_stock||0)<=0);
+  const lowList = items.filter(i=>String(i.status||'active').toLowerCase()==='active' && Number(i.current_stock||0)>0 && Number(i.current_stock||0)<=Number(i.min_stock||0));
+  if(!outList.length && !lowList.length){ alertEl.classList.add('d-none'); return; }
+  alertEl.className = 'alert clickable-alert mb-3';
+  alertEl.onclick = ()=>{ showPage('items'); const f=document.getElementById('itemStockFilter'); if(f){ f.value = outList.length ? 'out' : 'low'; renderItems(); } };
+  const parts = [];
+  if(outList.length) parts.push(`วัสดุหมด <b>${outList.length}</b> รายการ`);
+  if(lowList.length) parts.push(`วัสดุใกล้หมด <b>${lowList.length}</b> รายการ`);
+  alertEl.innerHTML = `<i class="bi bi-exclamation-triangle-fill me-2"></i>แจ้งเตือนสต็อก: ${parts.join(' และ ')} — คลิกเพื่อดูรายการ`;
+}
+
+async function loadDashboard(){
+  const seq = nextSeq('dashboard');
+  const params = {
+    range: document.getElementById('dashType')?.value || 'month',
+    category_id: document.getElementById('dashCategory')?.value || '',
+    start: document.getElementById('dashStart')?.value || '',
+    end: document.getElementById('dashEnd')?.value || ''
+  };
+  try{
+    const d = await server('getDashboardData', TOKEN, params);
+    if(!isLatest('dashboard', seq)) return;
+    APP.cache.dashboardLoaded = true;
+    const s = d.stats || {};
+    document.getElementById('statItems').textContent = fmtQty(s.totalItems);
+    document.getElementById('statValue').textContent = fmt(s.totalValue);
+    document.getElementById('statIn').textContent = fmtQty(s.totalInQty);
+    document.getElementById('statOut').textContent = fmtQty(s.totalOutQty);
+    document.getElementById('statOutAmount').textContent = fmt(s.totalOutAmount);
+    document.getElementById('statOutOfStock').textContent = fmtQty(s.outOfStockCount);
+
+    const ms = d.myStats || {};
+    if(document.getElementById('statMyPending')) document.getElementById('statMyPending').textContent = fmtQty(ms.pending);
+    if(document.getElementById('statMyApproved')) document.getElementById('statMyApproved').textContent = fmtQty(ms.approved);
+    if(document.getElementById('statMyRejected')) document.getElementById('statMyRejected').textContent = fmtQty(ms.rejected);
+
+    document.getElementById('lowStockBody').innerHTML = rows(d.lowStock, (x,i)=>`<tr><td>${i+1}</td><td>${esc(x.item_name)}</td><td class="text-warning fw-bold">${fmtQty(x.current_stock)}</td><td>${fmtQty(x.min_stock)}</td></tr>`);
+    document.getElementById('outStockBody').innerHTML = rows(d.outStock, (x,i)=>`<tr><td>${i+1}</td><td>${esc(x.item_name)}</td><td class="text-danger fw-bold">${fmtQty(x.current_stock)}</td><td>${fmtQty(x.min_stock)}</td></tr>`);
+    document.getElementById('topIssuedBody').innerHTML = rows(d.topIssued, (x,i)=>`<tr><td>${i+1}</td><td>${esc(x.item_name)}</td><td>${fmtQty(x.qty)}</td><td>${fmt(x.amount)}</td></tr>`);
+    if(document.getElementById('latestInBody')) document.getElementById('latestInBody').innerHTML = rows(d.latestIn, (x,i)=>`<tr><td>${i+1}</td><td>${esc(x.date)}</td><td>${esc(x.doc_no||x.in_id)}</td><td>${esc(x.item_name)}</td><td>${fmtQty(x.qty)}</td></tr>`);
+    document.getElementById('latestOutBody').innerHTML = rows(d.latestOut, (x,i)=>`<tr><td>${i+1}</td><td>${esc(x.date)}</td><td>${esc(x.doc_no||x.out_id)}</td><td>${esc(x.item_name)}</td><td>${fmtQty(x.qty)}</td></tr>`);
+    if(document.getElementById('byCategoryBody')) document.getElementById('byCategoryBody').innerHTML = rows(d.byCategory, (x,i)=>`<tr><td>${i+1}</td><td>${esc(x.category_name)}</td><td>${fmtQty(x.qty)}</td><td>${fmt(x.percent)}%</td><td>${fmt(x.amount)}</td></tr>`);
+
+    renderDashCharts(d);
+  }catch(err){
+    if(!isLatest('dashboard', seq)) return;
+    console.error(err);
+    toast(err.message || 'โหลด Dashboard ไม่สำเร็จ');
+  }
+}
+
+function renderDashCharts(d){
+  const s = d.stats || {};
+  const destroy = id => { if(DASH_CHARTS[id]){ DASH_CHARTS[id].destroy(); delete DASH_CHARTS[id]; } };
+
+  destroy('sum');
+  const ctxSum = document.getElementById('dashSummaryChart');
+  if(ctxSum){
+    DASH_CHARTS.sum = new Chart(ctxSum, {
+      type: 'bar',
+      data: {
+        labels: ['รับเข้า', 'เบิกแล้ว', 'คงเหลือรวม'],
+        datasets: [{ label: 'จำนวนหน่วย', data: [Number(s.totalInQty||0), Number(s.totalOutQty||0), Number(s.totalStockQty||0)], backgroundColor: ['#10b981','#f43f5e','#6366f1'], borderRadius: 8 }]
+      },
+      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+    });
+  }
+
+  destroy('money');
+  const ctxMoney = document.getElementById('dashMoneyChart');
+  if(ctxMoney){
+    DASH_CHARTS.money = new Chart(ctxMoney, {
+      type: 'doughnut',
+      data: {
+        labels: ['มูลค่าคงเหลือ', 'มูลค่าที่เบิก'],
+        datasets: [{ data: [Number(s.totalValue||0), Number(s.totalOutAmount||0)], backgroundColor: ['#6366f1','#f59e0b'] }]
+      },
+      options: { responsive: true, maintainAspectRatio: false }
+    });
+  }
+
+  destroy('cat');
+  const ctxCat = document.getElementById('dashCategoryChart');
+  if(ctxCat){
+    const cats = d.byCategory || [];
+    DASH_CHARTS.cat = new Chart(ctxCat, {
+      type: 'pie',
+      data: {
+        labels: cats.map(c=>c.category_name),
+        datasets: [{ data: cats.map(c=>Number(c.qty||0)), backgroundColor: ['#6366f1','#8b5cf6','#ec4899','#10b981','#f59e0b','#06b6d4'] }]
+      },
+      options: { responsive: true, maintainAspectRatio: false }
+    });
+  }
+}
+
+function renderCategories(){
+  const q = (document.getElementById('catSearch')?.value||'').trim().toLowerCase();
+  const list = (APP.categories||[]).filter(c=>!q || String(c.category_name||'').toLowerCase().includes(q) || String(c.description||'').toLowerCase().includes(q));
+  const {slice, start} = pageSlice('categories', list);
+  document.getElementById('categoriesBody').innerHTML = rows(slice, (c,i)=>`<tr>
+    <td>${start+i+1}</td>
+    <td class="fw-semibold">${esc(c.category_name)}</td>
+    <td>${esc(c.description||'')}</td>
+    <td>${badge(c.status)}</td>
+    <td class="text-end"><button class="btn btn-sm btn-outline-primary" onclick="openCategoryForm('${esc(c.category_id)}')">แก้ไข</button></td>
+  </tr>`);
+  renderPagination('categoriesPager', 'categories', list.length, renderCategories);
+}
+
+function openCategoryForm(id=''){
+  const c = (APP.categories||[]).find(x=>String(x.category_id)===String(id));
+  catId.value = c?.category_id || '';
+  catName.value = c?.category_name || '';
+  catDesc.value = c?.description || '';
+  catStatus.value = c?.status || 'active';
+  bootstrap.Modal.getOrCreateInstance(categoryModal).show();
+}
+
+function renderItems(){
+  const q = (document.getElementById('itemSearch')?.value||'').trim().toLowerCase();
+  const cat = document.getElementById('itemCategoryFilter')?.value || '';
+  const sf = document.getElementById('itemStockFilter')?.value || 'all';
+  const catMap = Object.fromEntries((APP.categories||[]).map(c=>[String(c.category_id), c.category_name]));
+  const isAdmin = APP.user?.role === 'Admin';
+  const list = (APP.items||[]).filter(it=>{
+    if(!isAdmin && String(it.status||'active').toLowerCase()!=='active') return false;
+    if(cat && String(it.category_id)!==String(cat)) return false;
+    if(q && !String(it.item_code||'').toLowerCase().includes(q) && !String(it.item_name||'').toLowerCase().includes(q)) return false;
+    const cur = Number(it.current_stock||0), min = Number(it.min_stock||0);
+    if(sf==='out') return cur <= 0;
+    if(sf==='low') return cur > 0 && cur <= min;
+    return true;
+  });
+  const {slice, start} = pageSlice('items', list);
+  document.getElementById('itemsBody').innerHTML = rows(slice, (it,i)=>{
+    const cur = Number(it.current_stock||0), min = Number(it.min_stock||0);
+    const stBadge = cur <= 0 ? '<span class="badge text-bg-danger">หมด</span>' : (cur <= min ? '<span class="badge text-bg-warning">ใกล้หมด</span>' : badge(it.status));
+    return `<tr>
+      <td>${start+i+1}</td>
+      <td><code>${esc(it.item_code)}</code></td>
+      <td>${esc(catMap[String(it.category_id)]||'-')}</td>
+      <td class="fw-semibold">${esc(it.item_name)}</td>
+      <td class="fw-bold">${fmtQty(cur)}</td>
+      <td>${esc(it.unit||'')}</td>
+      <td>${fmt(it.unit_price)}</td>
+      <td>${fmtQty(min)}</td>
+      <td>${stBadge}</td>
+      <td class="text-end">${isAdmin ? `<button class="btn btn-sm btn-outline-primary" onclick="openItemForm('${esc(it.item_id)}')">แก้ไข</button>` : `<button class="btn btn-sm btn-outline-danger" onclick="quickStockOut('${esc(it.item_id)}')">เบิก</button>`}</td>
+    </tr>`;
+  });
+  renderPagination('itemsPager', 'items', list.length, renderItems);
+}
+
+function quickStockOut(itemId){
+  showPage('stockout').then(()=>{
+    const sel = document.getElementById('outItem');
+    if(sel){ sel.value = itemId; setOutItemInfo(); }
+  });
+}
+
+function openItemForm(id=''){
+  const it = (APP.items||[]).find(x=>String(x.item_id)===String(id));
+  itemId.value = it?.item_id || '';
+  itemCode.value = it?.item_code || '';
+  itemName.value = it?.item_name || '';
+  itemCategory.value = it?.category_id || '';
+  itemUnit.value = it?.unit || '';
+  itemPrice.value = it ? intVal(it.unit_price) : 0;
+  itemCurrent.value = it ? intVal(it.current_stock) : 0;
+  itemMin.value = it ? intVal(it.min_stock) : 0;
+  itemStatus.value = it?.status || 'active';
+  itemNote.value = it?.note || '';
+  bootstrap.Modal.getOrCreateInstance(itemModal).show();
+}
+
+async function refreshUsers(){
+  if(APP.user?.role!=='Admin') return;
+  const seq = nextSeq('users');
+  try{
+    const list = await server('listUsers', TOKEN);
+    if(!isLatest('users', seq)) return;
+    APP.users = Array.isArray(list) ? list : [];
+    APP.cache.usersLoaded = true;
+    renderUsers();
+  }catch(err){ if(!isLatest('users', seq)) return; toast(err.message||'โหลดผู้ใช้ไม่สำเร็จ'); }
+}
+
+function renderUsers(){
+  const q = (document.getElementById('userSearch')?.value||'').trim().toLowerCase();
+  const st = document.getElementById('userStatusFilter')?.value || '';
+  const list = (APP.users||[]).filter(u=>{
+    if(st && String(u.status||'').toLowerCase()!==st.toLowerCase()) return false;
+    if(q){
+      const hay = [u.username, u.fullname, u.department, u.position, u.phone, u.email].map(x=>String(x||'').toLowerCase()).join(' ');
+      if(!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  const {slice, start} = pageSlice('users', list);
+  document.getElementById('usersBody').innerHTML = rows(slice, (u,i)=>`<tr>
+    <td>${start+i+1}</td>
+    <td><code>${esc(u.username)}</code></td>
+    <td class="fw-semibold">${esc(u.fullname)}</td>
+    <td>${esc(phoneText(u.phone))}</td>
+    <td>${esc(u.position||'')}</td>
+    <td>${esc(u.role||'User')}</td>
+    <td>${esc(u.department||'')}</td>
+    <td>${badge(u.status)}</td>
+    <td class="text-end"><button class="btn btn-sm btn-outline-primary" onclick="openUserForm('${esc(u.user_id)}')">แก้ไข</button></td>
+  </tr>`);
+  renderPagination('usersPager', 'users', list.length, renderUsers);
+}
+
+function openUserForm(id=''){
+  fillSelects();
+  const u = (APP.users||[]).find(x=>String(x.user_id)===String(id));
+  userId.value = u?.user_id || '';
+  userUsername.value = u?.username || '';
+  userPassword.value = '';
+  userFull.value = u?.fullname || '';
+  userPhone.value = phoneText(u?.phone||'');
+  userEmail.value = u?.email || '';
+  userPosition.value = u?.position || '';
+  userRoleSelect.value = u?.role || 'User';
+  userStatus.value = u?.status || 'active';
+  userDepartment.value = u?.department || '';
+  userApprovalNote.value = u?.approval_note || '';
+  bootstrap.Modal.getOrCreateInstance(userModal).show();
+}
+
+function renderDepartments(){
+  const q = (document.getElementById('depSearch')?.value||'').trim().toLowerCase();
+  const list = (APP.departments||[]).filter(d=>!q || String(d.department_name||'').toLowerCase().includes(q));
+  const {slice, start} = pageSlice('departments', list);
+  document.getElementById('departmentsBody').innerHTML = rows(slice, (d,i)=>`<tr>
+    <td>${start+i+1}</td>
+    <td class="fw-semibold">${esc(d.department_name)}</td>
+    <td>${badge(d.status)}</td>
+    <td class="text-end"><button class="btn btn-sm btn-outline-primary" onclick="openDepartmentForm('${esc(d.department_id)}')">แก้ไข</button></td>
+  </tr>`);
+  renderPagination('departmentsPager', 'departments', list.length, renderDepartments);
+}
+
+function openDepartmentForm(id=''){
+  const d = (APP.departments||[]).find(x=>String(x.department_id)===String(id));
+  depId.value = d?.department_id || '';
+  depName.value = d?.department_name || '';
+  depStatus.value = d?.status || 'active';
+  bootstrap.Modal.getOrCreateInstance(departmentModal).show();
+}
+
+function applyStockInHistoryFilter(){
+  HISTORY_FILTERS.stockInHistory = {
+    category_id: document.getElementById('stockInHistoryCategory')?.value || '',
+    range: document.getElementById('stockInHistoryRange')?.value || 'month',
+    start: document.getElementById('stockInHistoryStart')?.value || '',
+    end: document.getElementById('stockInHistoryEnd')?.value || ''
+  };
+  resetPage('stockInHistory');
+  loadStockInHistory();
+}
+function resetStockInHistoryFilter(){
+  document.getElementById('stockInHistoryCategory').value = '';
+  document.getElementById('stockInHistoryRange').value = 'month';
+  toggleHistoryCustomDate('stockInHistory');
+  applyStockInHistoryFilter();
+}
+async function loadStockInHistory(){
+  const seq = nextSeq('stockInHistory');
+  setTableLoading('stockInHistoryBody');
+  try{
+    const list = await server('listStockInHistory', TOKEN, HISTORY_FILTERS.stockInHistory);
+    if(!isLatest('stockInHistory', seq)) return;
+    APP.stockInHistory = Array.isArray(list) ? list : [];
+    renderStockInHistory();
+  }catch(err){ if(!isLatest('stockInHistory', seq)) return; toast(err.message||'โหลดประวัติรับเข้าไม่สำเร็จ'); }
+}
+function renderStockInHistory(){
+  const list = APP.stockInHistory || [];
+  const {slice, start} = pageSlice('stockInHistory', list);
+  document.getElementById('stockInHistoryBody').innerHTML = rows(slice, (r,i)=>`<tr>
+    <td>${start+i+1}</td>
+    <td>${esc(r.date)}</td>
+    <td><code>${esc(r.in_id)}</code></td>
+    <td>${esc(r.supplier||'')}</td>
+    <td>${esc(r.doc_no||'')}</td>
+    <td class="fw-semibold">${esc(r.item_name)}</td>
+    <td>${esc(r.category_name||'')}</td>
+    <td>${fmtQty(r.qty)}</td>
+    <td>${esc(r.unit||'')}</td>
+    <td>${fmt(r.unit_price)}</td>
+    <td>${fmt(r.total_amount)}</td>
+    <td>${esc(r.created_by||'')}</td>
+    <td>${esc(r.note||'')}</td>
+  </tr>`);
+  renderPagination('stockInHistoryPager', 'stockInHistory', list.length, renderStockInHistory);
+}
+
+function applyTrackingFilter(){
+  HISTORY_FILTERS.tracking = {
+    category_id: document.getElementById('trackingCategory')?.value || '',
+    range: document.getElementById('trackingRange')?.value || 'month',
+    start: document.getElementById('trackingStart')?.value || '',
+    end: document.getElementById('trackingEnd')?.value || ''
+  };
+  resetPage('tracking');
+  loadTracking();
+}
+function resetTrackingFilter(){
+  document.getElementById('trackingCategory').value = '';
+  document.getElementById('trackingRange').value = 'month';
+  toggleHistoryCustomDate('tracking');
+  applyTrackingFilter();
+}
+async function loadTracking(){
+  const seq = nextSeq('tracking');
+  setTableLoading('trackingBody');
+  try{
+    const list = await server('listMyRequests', TOKEN, HISTORY_FILTERS.tracking);
+    if(!isLatest('tracking', seq)) return;
+    APP.requests = Array.isArray(list) ? list : [];
+    renderTracking();
+  }catch(err){ if(!isLatest('tracking', seq)) return; toast(err.message||'โหลดประวัติการเบิกไม่สำเร็จ'); }
+}
+function renderTracking(){
+  const list = APP.requests || [];
+  const {slice, start} = pageSlice('tracking', list);
+  document.getElementById('trackingBody').innerHTML = rows(slice, (r,i)=>`<tr>
+    <td>${start+i+1}</td>
+    <td>${esc(r.date)}</td>
+    <td><code>${esc(r.request_id)}</code></td>
+    <td>${esc(r.out_id||'-')}</td>
+    <td class="fw-semibold">${esc(r.item_name)}</td>
+    <td>${fmtQty(r.qty)} ${esc(r.unit||'')}</td>
+    <td>${badge(r.status)}</td>
+    <td>${esc(r.approved_by||'-')}</td>
+    <td>${esc(r.approved_at||'-')}</td>
+    <td>${esc(r.approval_note||'')}</td>
+  </tr>`);
+  renderPagination('trackingPager', 'tracking', list.length, renderTracking);
+}
+
+async function loadApprovals(){
+  const seq = nextSeq('approvals');
+  setTableLoading('approvalsBody');
+  try{
+    const list = await server('listPendingApprovals', TOKEN);
+    if(!isLatest('approvals', seq)) return;
+    APP.approvals = Array.isArray(list) ? list : [];
+    renderApprovals();
+  }catch(err){ if(!isLatest('approvals', seq)) return; toast(err.message||'โหลดรายการรออนุมัติไม่สำเร็จ'); }
+}
+function renderApprovals(){
+  const list = APP.approvals || [];
+  const {slice, start} = pageSlice('approvals', list);
+  document.getElementById('approvalsBody').innerHTML = rows(slice, (r,i)=>`<tr>
+    <td>${start+i+1}</td>
+    <td>${esc(r.date)}</td>
+    <td><code>${esc(r.request_id)}</code></td>
+    <td class="fw-semibold">${esc(r.requester_name)}</td>
+    <td>${esc(r.department||'')}</td>
+    <td>${esc(r.item_name)}</td>
+    <td class="fw-bold">${fmtQty(r.qty)}</td>
+    <td>${fmtQty(r.current_stock)}</td>
+    <td class="text-end">
+      <button class="btn btn-sm btn-success" onclick="decideRequest('${esc(r.request_id)}','approved',this)">อนุมัติ</button>
+      <button class="btn btn-sm btn-danger" onclick="decideRequest('${esc(r.request_id)}','rejected',this)">ไม่อนุมัติ</button>
+    </td>
+  </tr>`);
+  renderPagination('approvalsPager', 'approvals', list.length, renderApprovals);
+}
+async function decideRequest(requestId, decision, btn){
+  const note = prompt(decision==='approved' ? 'หมายเหตุการอนุมัติ (ถ้ามี):' : 'เหตุผลที่ไม่อนุมัติ:');
+  if(note === null) return;
+  setLoading(btn, true);
+  try{
+    const res = await server('decideRequest', TOKEN, requestId, decision, note);
+    toast(res.message || 'ดำเนินการเรียบร้อย');
+    await Promise.all([loadApprovals(), refreshNotifications(), reloadItems()]);
+  }catch(err){ toast(err.message||'ดำเนินการไม่สำเร็จ'); }
+  finally{ setLoading(btn, false); }
+}
+
+async function loadReport(){
+  const seq = nextSeq('reports');
+  const type = document.getElementById('reportType')?.value || 'balance';
+  const params = {
+    type,
+    range: document.getElementById('reportRange')?.value || 'month',
+    category_id: document.getElementById('reportCategory')?.value || '',
+    start: document.getElementById('reportStart')?.value || '',
+    end: document.getElementById('reportEnd')?.value || ''
+  };
+  const label = document.querySelector(`#reportType option[value="${type}"]`)?.textContent || 'รายงาน';
+  document.getElementById('reportTitle').textContent = label;
+  document.getElementById('reportPrintTitle').textContent = label;
+  document.getElementById('reportPrintOrg').textContent = APP.settings?.organization_name || '';
+  document.getElementById('reportPrintRange').textContent = `ช่วงเวลา: ${params.range}${params.range==='custom' ? ` (${params.start} ถึง ${params.end})` : ''}`;
+  setTableLoading('reportTableWrap');
+  try{
+    const data = await server('getReportData', TOKEN, params);
+    if(!isLatest('reports', seq)) return;
+    APP.reportRows = Array.isArray(data.rows) ? data.rows : [];
+    const cols = data.columns || (APP.reportRows[0] ? Object.keys(APP.reportRows[0]).map(k=>({key:k,label:k})) : []);
+    REPORT_COLUMN_ORDER = cols.map(c=>c.key);
+    REPORT_SORT = {key:'', dir:'asc'};
+    window._reportColsMeta = Object.fromEntries(cols.map(c=>[c.key, c.label]));
+    resetPage('reports');
+    applyReportSortAndRender();
+  }catch(err){ if(!isLatest('reports', seq)) return; toast(err.message||'โหลดรายงานไม่สำเร็จ'); }
+}
+
+function applyReportSortAndRender(){
+  let list = [...(APP.reportRows||[])];
+  if(REPORT_SORT.key){
+    const k = REPORT_SORT.key, dir = REPORT_SORT.dir==='asc'?1:-1;
+    list.sort((a,b)=>{
+      const va = a[k] ?? '', vb = b[k] ?? '';
+      const na = Number(va), nb = Number(vb);
+      if(!isNaN(na) && !isNaN(nb) && va!=='' && vb!=='') return (na - nb) * dir;
+      return String(va).localeCompare(String(vb), 'th') * dir;
+    });
+  }
+  REPORT_VIEW_ROWS = list;
+  renderReportTable();
+}
+
+function renderReportTable(){
+  const cols = REPORT_COLUMN_ORDER;
+  const meta = window._reportColsMeta || {};
+  if(!cols.length){ document.getElementById('reportTableWrap').innerHTML = '<div class="text-center text-muted py-4">ไม่พบข้อมูลรายงาน</div>'; return; }
+  const {slice, start} = pageSlice('reports', REPORT_VIEW_ROWS);
+  let thead = '<thead><tr><th>ลำดับ</th>' + cols.map(k=>{
+    const icon = REPORT_SORT.key===k ? (REPORT_SORT.dir==='asc'?'bi-sort-up':'bi-sort-down') : 'bi-arrow-down-up';
+    return `<th class="report-th-draggable" draggable="true" data-col="${esc(k)}" onclick="toggleReportSort('${esc(k)}')" ondragstart="onReportDragStart(event)" ondragover="event.preventDefault()" ondrop="onReportDrop(event)"><i class="bi bi-grip-vertical text-muted me-1"></i>${esc(meta[k]||k)} <i class="bi ${icon} small text-muted"></i></th>`;
+  }).join('') + '</tr></thead>';
+  let tbody = '<tbody>' + rows(slice, (r,i)=>`<tr><td>${start+i+1}</td>` + cols.map(k=>`<td>${esc(r[k] ?? '')}</td>`).join('') + '</tr>') + '</tbody>';
+  document.getElementById('reportTableWrap').innerHTML = `<table class="table table-bordered table-hover report-table">${thead}${tbody}</table>`;
+  renderPagination('reportPager', 'reports', REPORT_VIEW_ROWS.length, renderReportTable);
+}
+
+function toggleReportSort(k){
+  if(REPORT_SORT.key===k) REPORT_SORT.dir = REPORT_SORT.dir==='asc'?'desc':'asc';
+  else { REPORT_SORT.key=k; REPORT_SORT.dir='asc'; }
+  applyReportSortAndRender();
+}
+let _dragCol = '';
+function onReportDragStart(e){ _dragCol = e.currentTarget.dataset.col; }
+function onReportDrop(e){
+  const target = e.currentTarget.dataset.col;
+  if(!_dragCol || _dragCol===target) return;
+  const from = REPORT_COLUMN_ORDER.indexOf(_dragCol);
+  const to = REPORT_COLUMN_ORDER.indexOf(target);
+  REPORT_COLUMN_ORDER.splice(from, 1);
+  REPORT_COLUMN_ORDER.splice(to, 0, _dragCol);
+  renderReportTable();
+}
+
+function exportCSV(){
+  const cols = REPORT_COLUMN_ORDER, meta = window._reportColsMeta || {};
+  const lines = [[ 'ลำดับ', ...cols.map(k=>meta[k]||k) ].join(',')];
+  REPORT_VIEW_ROWS.forEach((r,i)=>{
+    lines.push([i+1, ...cols.map(k=>`"${String(r[k]??'').replace(/"/g,'""')}"`)].join(','));
+  });
+  const blob = new Blob(['\uFEFF'+lines.join('\n')], {type:'text/csv;charset=utf-8;'});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'report.csv'; a.click();
+}
+function exportExcel(){
+  const cols = REPORT_COLUMN_ORDER, meta = window._reportColsMeta || {};
+  const data = REPORT_VIEW_ROWS.map((r,i)=>Object.fromEntries([['ลำดับ', i+1], ...cols.map(k=>[meta[k]||k, r[k]??''])]));
+  const ws = XLSX.utils.json_to_sheet(data);
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Report');
+  XLSX.writeFile(wb, 'report.xlsx');
+}
+function printReport(){ window.print(); }
+
+function openProfileForm(){
+  fillSelects();
+  profileFullname.value = APP.user?.fullname || '';
+  profileGroup.value = APP.user?.department || '';
+  profilePhone.value = phoneText(APP.user?.phone || '');
+  profileEmail.value = APP.user?.email || '';
+  profilePosition.value = APP.user?.position || '';
+  bootstrap.Modal.getOrCreateInstance(profileModal).show();
+}
+
+function bindForms(){
+  document.getElementById('categoryForm')?.addEventListener('submit', async e=>{
+    e.preventDefault(); const btn=e.submitter; setLoading(btn,true);
+    try{
+      const res = await server('saveCategory', TOKEN, { category_id:catId.value, category_name:catName.value, description:catDesc.value, status:catStatus.value });
+      toast(res.message); if(res.success){ bootstrap.Modal.getInstance(categoryModal).hide(); await loadCategories(); }
+    }catch(err){ toast(err.message||'บันทึกไม่สำเร็จ'); } finally{ setLoading(btn,false); }
+  });
+
+  document.getElementById('itemForm')?.addEventListener('submit', async e=>{
+    e.preventDefault(); const btn=e.submitter; setLoading(btn,true);
+    try{
+      const res = await server('saveItem', TOKEN, {
+        item_id:itemId.value, item_code:itemCode.value, item_name:itemName.value,
+        category_id:itemCategory.value, unit:itemUnit.value, unit_price:intVal(itemPrice.value),
+        current_stock:intVal(itemCurrent.value), min_stock:intVal(itemMin.value),
+        status:itemStatus.value, note:itemNote.value
+      });
+      toast(res.message); if(res.success){ bootstrap.Modal.getInstance(itemModal).hide(); await reloadItems(); }
+    }catch(err){ toast(err.message||'บันทึกไม่สำเร็จ'); } finally{ setLoading(btn,false); }
+  });
+
+  document.getElementById('userForm')?.addEventListener('submit', async e=>{
+    e.preventDefault(); const btn=e.submitter; setLoading(btn,true);
+    try{
+      const res = await server('saveUser', TOKEN, {
+        user_id:userId.value, username:userUsername.value, password:userPassword.value,
+        fullname:userFull.value, phone:phoneText(userPhone.value), email:userEmail.value,
+        position:userPosition.value, role:userRoleSelect.value, status:userStatus.value,
+        department:userDepartment.value, approval_note:userApprovalNote.value
+      });
+      toast(res.message); if(res.success){ bootstrap.Modal.getInstance(userModal).hide(); await Promise.all([refreshUsers(), refreshNotifications()]); }
+    }catch(err){ toast(err.message||'บันทึกไม่สำเร็จ'); } finally{ setLoading(btn,false); }
+  });
+
+  document.getElementById('departmentForm')?.addEventListener('submit', async e=>{
+    e.preventDefault(); const btn=e.submitter; setLoading(btn,true);
+    try{
+      const res = await server('saveDepartment', TOKEN, { department_id:depId.value, department_name:depName.value, status:depStatus.value });
+      toast(res.message); if(res.success){ bootstrap.Modal.getInstance(departmentModal).hide(); await refreshDepartments(); }
+    }catch(err){ toast(err.message||'บันทึกไม่สำเร็จ'); } finally{ setLoading(btn,false); }
+  });
+
+  document.getElementById('stockInForm')?.addEventListener('submit', async e=>{
+    e.preventDefault(); const btn=e.submitter; setLoading(btn,true);
+    try{
+      const res = await server('createStockIn', TOKEN, {
+        date:inDate.value, supplier:inSupplier.value, doc_no:inDoc.value,
+        item_id:inItem.value, qty:intVal(inQty.value), unit_price:intVal(inPrice.value), note:inNote.value
+      });
+      toast(res.message);
+      if(res.success){ e.target.reset(); inDate.value=today(); await reloadItems(); }
+    }catch(err){ toast(err.message||'บันทึกรับเข้าไม่สำเร็จ'); } finally{ setLoading(btn,false); }
+  });
+
+  document.getElementById('stockOutForm')?.addEventListener('submit', async e=>{
+    e.preventDefault(); const btn=e.submitter; setLoading(btn,true);
+    try{
+      const res = await server('createStockRequest', TOKEN, {
+        date:outDate.value, item_id:outItem.value, qty:intVal(outQty.value),
+        purpose:outPurpose.value, note:outNote.value
+      });
+      toast(res.message);
+      if(res.success){ e.target.reset(); outDate.value=today(); outRequester.value=APP.user?.fullname||''; outDepartment.value=APP.user?.department||''; await Promise.all([reloadItems(), refreshNotifications()]); }
+    }catch(err){ toast(err.message||'ส่งคำขอไม่สำเร็จ'); } finally{ setLoading(btn,false); }
+  });
+
+  document.getElementById('profileForm')?.addEventListener('submit', async e=>{
+    e.preventDefault(); const btn=e.submitter; setLoading(btn,true);
+    try{
+      const res = await server('updateProfile', TOKEN, {
+        fullname:profileFullname.value, department:profileGroup.value,
+        phone:phoneText(profilePhone.value), email:profileEmail.value, position:profilePosition.value
+      });
+      toast(res.message);
+      if(res.success){ APP.user={...APP.user, ...res.user}; updateUserUI(); bootstrap.Modal.getInstance(profileModal).hide(); }
+    }catch(err){ toast(err.message||'บันทึกโปรไฟล์ไม่สำเร็จ'); } finally{ setLoading(btn,false); }
+  });
+}
+  </script>
+</body>
+</html>
